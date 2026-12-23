@@ -10,7 +10,6 @@ import {
 } from './weather.js'
 import {
   ForecastCoverageError,
-  calculateMatchLengthMinutes,
   calculateMatchRecommendation,
   createScorecard,
   endFirstInnings,
@@ -40,8 +39,8 @@ function isValidSavedMatch(savedMatch) {
   if (savedMatch?.version !== 1
     || !isValidScorecard(scorecardForValidation)
     || typeof savedMatch.matchActive !== 'boolean'
-    || typeof savedMatch.testMode !== 'boolean'
     || !savedForecast
+    || savedForecast.location?.country === 'DEMO DATA'
     || typeof savedForecast.location?.name !== 'string'
     || typeof savedForecast.location?.country !== 'string'
     || typeof savedForecast.location?.timeZone !== 'string'
@@ -111,94 +110,6 @@ function formatClockMinute(minute, referenceMinute = minute) {
   return time
 }
 
-function formatHourRange(startMinute, endMinute) {
-  const start = new Date(startMinute * 60000)
-  const end = new Date(endMinute * 60000)
-  const timeZone = 'UTC'
-  const formatTime = (date) => new Intl.DateTimeFormat(undefined, {
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZone,
-  }).format(date)
-  const formatDay = (date) => new Intl.DateTimeFormat(undefined, {
-    weekday: 'short',
-    timeZone,
-  }).format(date)
-
-  if (start.toISOString().slice(0, 10) === end.toISOString().slice(0, 10)) {
-    return `${formatTime(start)} – ${formatTime(end)}`
-  }
-  return `${formatDay(start)} ${formatTime(start)} – ${formatDay(end)} ${formatTime(end)}`
-}
-
-function createTestForecast(city, startTime, overs) {
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  const nowMinute = getCurrentMinuteInTimeZone(timeZone)
-  const today = new Date(nowMinute * 60000).toISOString().slice(0, 10)
-  const matchStartMinute = Date.parse(`${today}T${startTime}:00Z`) / 60000
-
-  if (matchStartMinute <= nowMinute) {
-    throw new MatchTimePassedError('That match start time has already passed today.')
-  }
-
-  const matchLength = calculateMatchLengthMinutes(overs)
-  const matchEndMinute = matchStartMinute + matchLength
-  const firstHour = Math.floor(matchStartMinute / 60) * 60
-  const lastHour = Math.ceil(matchEndMinute / 60) * 60
-  const hours = []
-
-  for (let startMinute = firstHour; startMinute < lastHour; startMinute += 60) {
-    const endMinute = startMinute + 60
-    hours.push({
-      startMinute,
-      endMinute,
-      timeRange: formatHourRange(startMinute, endMinute),
-      rainChance: 0,
-      rainAmount: 0,
-      weatherCodeStart: 0,
-      weatherCodeEnd: 0,
-    })
-  }
-
-  return {
-    location: { name: city, country: 'DEMO DATA', timeZone },
-    matchStartMinute,
-    matchStartLabel: formatClockMinute(matchStartMinute),
-    hours,
-    previewHours: hours.filter((hour) => hour.endMinute > matchStartMinute).slice(0, 4),
-  }
-}
-
-function createTestWarningHours(nowMinute, scenario) {
-  if (scenario === 'rain') {
-    const startMinute = nowMinute + 15
-    return [{
-      startMinute,
-      endMinute: startMinute + 60,
-      timeRange: 'test rain interval',
-      rainChance: 70,
-      rainAmount: 0,
-      weatherCodeStart: 0,
-      weatherCodeEnd: 0,
-    }]
-  }
-
-  if (scenario === 'storm') {
-    const startMinute = nowMinute + 30
-    return [{
-      startMinute,
-      endMinute: startMinute + 60,
-      timeRange: 'test thunderstorm interval',
-      rainChance: 0,
-      rainAmount: 0,
-      weatherCodeStart: 95,
-      weatherCodeEnd: 0,
-    }]
-  }
-
-  return []
-}
-
 function formatLastUpdated(timestamp, timeZone) {
   return new Intl.DateTimeFormat(undefined, {
     hour: 'numeric',
@@ -228,8 +139,6 @@ function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [forecast, setForecast] = useState(restoredMatch?.forecast ?? null)
-  const [testMode, setTestMode] = useState(restoredMatch?.testMode ?? false)
-  const [testScenario, setTestScenario] = useState('clear')
   const [matchActive, setMatchActive] = useState(restoredMatch?.matchActive ?? false)
   const [scorecard, setScorecard] = useState(restoredMatch?.scorecard ?? null)
   const [matchResult, setMatchResult] = useState(restoredMatch?.matchResult ?? null)
@@ -307,9 +216,7 @@ function App() {
     setLoading(true)
     try {
       const oversPerSide = Number(overs)
-      const matchForecast = testMode
-        ? createTestForecast(city.trim(), startTime, oversPerSide)
-        : await getMatchWeather(city.trim(), startTime, oversPerSide)
+      const matchForecast = await getMatchWeather(city.trim(), startTime, oversPerSide)
       const recommendation = calculateMatchRecommendation({
         overs: oversPerSide,
         matchStartMinute: matchForecast.matchStartMinute,
@@ -396,7 +303,6 @@ function App() {
     const updatedAt = lastUpdatedAt ?? Date.now()
     persistMatch({
       forecast,
-      testMode,
       scorecard: activeScorecard,
       matchActive: true,
       matchResult: null,
@@ -408,22 +314,10 @@ function App() {
     setOverRuns('')
     setOverWickets('')
     setCurrentMinute(getCurrentMinuteInTimeZone(forecast.location.timeZone))
-    setTestScenario('clear')
     setRefreshError('')
     setScoreError('')
     setWakeLockStatus('idle')
     setMatchActive(true)
-  }
-
-  const handleTestModeChange = (event) => {
-    clearSavedMatch()
-    setTestMode(event.target.checked)
-    setForecast(null)
-    setScorecard(null)
-    setMatchResult(null)
-    setMatchActive(false)
-    setError('')
-    setLastUpdatedAt(null)
   }
 
   const handleRecordOver = () => {
@@ -438,7 +332,6 @@ function App() {
       const nextMatchActive = result ? false : matchActive
       persistMatch({
         forecast,
-        testMode,
         scorecard: updatedScorecard,
         matchActive: nextMatchActive,
         matchResult: result,
@@ -463,7 +356,6 @@ function App() {
       const nextMatchActive = result ? false : matchActive || Boolean(matchResult)
       persistMatch({
         forecast,
-        testMode,
         scorecard: updatedScorecard,
         matchActive: nextMatchActive,
         matchResult: result,
@@ -485,7 +377,6 @@ function App() {
     const updatedScorecard = endFirstInnings(scorecard)
     persistMatch({
       forecast,
-      testMode,
       scorecard: updatedScorecard,
       matchActive,
       matchResult,
@@ -502,7 +393,6 @@ function App() {
     const result = getRainStoppedResult(scorecard)
     persistMatch({
       forecast,
-      testMode,
       scorecard,
       matchActive: false,
       matchResult: result,
@@ -516,7 +406,6 @@ function App() {
     if (forecast && scorecard) {
       persistMatch({
         forecast,
-        testMode,
         scorecard,
         matchActive: false,
         matchResult,
@@ -539,38 +428,35 @@ function App() {
       setCurrentMinute(getCurrentMinuteInTimeZone(activeLocation.timeZone))
     }, 60_000)
 
-    let forecastTimer
-    if (!testMode) {
-      forecastTimer = window.setInterval(async () => {
-        if (refreshing) return
-        refreshing = true
+    const forecastTimer = window.setInterval(async () => {
+      if (refreshing) return
+      refreshing = true
 
-        try {
-          const updated = await refreshMatchWeather(activeLocation, matchFinishMinute)
-          if (disposed) return
-          setForecast((currentForecast) => currentForecast
-            ? { ...currentForecast, hours: updated.hours, previewHours: updated.previewHours }
-            : currentForecast)
-          setLastUpdatedAt(Date.now())
-          setRefreshError('')
-        } catch (requestError) {
-          if (disposed) return
-          const message = requestError instanceof NetworkError
-            ? 'Could not connect to Open-Meteo.'
-            : 'The forecast refresh failed.'
-          setRefreshError(`${message} The previous forecast may be out of date.`)
-        } finally {
-          refreshing = false
-        }
-      }, 10 * 60_000)
-    }
+      try {
+        const updated = await refreshMatchWeather(activeLocation, matchFinishMinute)
+        if (disposed) return
+        setForecast((currentForecast) => currentForecast
+          ? { ...currentForecast, hours: updated.hours, previewHours: updated.previewHours }
+          : currentForecast)
+        setLastUpdatedAt(Date.now())
+        setRefreshError('')
+      } catch (requestError) {
+        if (disposed) return
+        const message = requestError instanceof NetworkError
+          ? 'Could not connect to Open-Meteo.'
+          : 'The forecast refresh failed.'
+        setRefreshError(`${message} The previous forecast may be out of date.`)
+      } finally {
+        refreshing = false
+      }
+    }, 10 * 60_000)
 
     return () => {
       disposed = true
       window.clearInterval(clockTimer)
-      if (forecastTimer) window.clearInterval(forecastTimer)
+      window.clearInterval(forecastTimer)
     }
-  }, [matchActive, testMode, activeLocation, matchFinishMinute])
+  }, [matchActive, activeLocation, matchFinishMinute])
 
   useEffect(() => {
     if (!matchActive || !wakeLockSupported) return undefined
@@ -664,14 +550,11 @@ function App() {
     && currentInningsSummary
     && !currentInningsSummary.allOut
     && currentInningsSummary.oversCompleted < scorecard.oversPerSide)
-  const warningHours = testMode && matchActive
-    ? createTestWarningHours(currentMinute, testScenario)
-    : forecast?.hours ?? []
   const liveWarning = matchActive && currentMinute != null
     ? getLiveWeatherWarning(
-      warningHours,
+      forecast?.hours ?? [],
       currentMinute,
-      testMode ? Infinity : matchFinishMinute,
+      matchFinishMinute,
     )
     : null
 
@@ -766,19 +649,6 @@ function App() {
             )}
           </div>
 
-          <label className="test-mode-option">
-            <input
-              type="checkbox"
-              checked={testMode}
-              onChange={handleTestModeChange}
-              disabled={loading || matchActive}
-            />
-            <span>
-              <strong>Test mode</strong>
-              <small>Use fake forecasts; no live weather requests.</small>
-            </span>
-          </label>
-
           <button className="check-button" type="submit" disabled={loading || matchActive}>
             <span>{loading ? 'Checking forecast…' : 'Check'}</span>
             <span className="button-arrow" aria-hidden="true">{loading ? '…' : '→'}</span>
@@ -787,17 +657,11 @@ function App() {
 
         {storageError && <p className="storage-message" role="status">{storageError}</p>}
 
-        {testMode && (
-          <p className="test-mode-banner" role="status">
-            TEST MODE — simulated forecast data only. It does not reflect real weather.
-          </p>
-        )}
-
         <section id="result" className={`result${error ? ' result--error' : ''}${forecast ? ' result--success' : ''}`} aria-live="polite" aria-atomic="true">
           {loading && (
             <div className="result-empty" role="status">
               <span className="result-mark" aria-hidden="true">…</span>
-              <p>{testMode ? 'Creating a fake forecast…' : 'Finding the city and checking the forecast…'}</p>
+              <p>Finding the city and checking the forecast…</p>
             </div>
           )}
 
@@ -819,7 +683,7 @@ function App() {
             <>
               <div className="weather-result-header">
                 <div>
-                  <p className="eyebrow">{testMode ? 'TEST MATCH FORECAST' : 'MATCH FORECAST'}</p>
+                  <p className="eyebrow">MATCH FORECAST</p>
                   <h2 className="result-title">{forecast.location.name}, {forecast.location.country}</h2>
                 </div>
                 <p className="match-start">Starts {forecast.matchStartLabel}</p>
@@ -874,22 +738,6 @@ function App() {
                     <p className="wake-lock-message" role="status">
                       Couldn’t keep the screen awake. Keep it on manually during the match.
                     </p>
-                  )}
-
-                  {testMode && (
-                    <div className="test-scenario-control">
-                      <label htmlFor="test-scenario">Test a warning</label>
-                      <select
-                        id="test-scenario"
-                        value={testScenario}
-                        onChange={(event) => setTestScenario(event.target.value)}
-                      >
-                        <option value="clear">No warning</option>
-                        <option value="rain">Rain in 15 minutes</option>
-                        <option value="storm">Thunderstorm in 30 minutes</option>
-                      </select>
-                      <small>Fake warnings appear immediately.</small>
-                    </div>
                   )}
 
                   {liveWarning && (
@@ -1049,7 +897,7 @@ function App() {
           )}
         </section>
 
-        <p className="footnote">{testMode ? 'Test mode uses simulated data only.' : 'Weather data provided by Open-Meteo.'}</p>
+        <p className="footnote">Weather data provided by Open-Meteo.</p>
       </section>
     </main>
   )
